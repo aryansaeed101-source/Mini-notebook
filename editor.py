@@ -1,5 +1,7 @@
 import io
 import re
+
+import pymupdf
 from docx import Document
 from docx.oxml.ns import qn
 
@@ -47,11 +49,15 @@ def _edit_paragraph(paragraph, pattern, changes, counts):
             placed = True
 
 
-def edit_docx(file_bytes, changes):
-    doc = Document(io.BytesIO(file_bytes))
+def make_pattern(changes):
     # Longest first, whole words only, and all names in ONE pass
     names = "|".join(re.escape(n) for n in sorted(changes, key=len, reverse=True))
-    pattern = re.compile(rf"(?<!\w)(?:{names})(?!\w)")
+    return re.compile(rf"(?<!\w)(?:{names})(?!\w)")
+
+
+def edit_docx(file_bytes, changes):
+    doc = Document(io.BytesIO(file_bytes))
+    pattern = make_pattern(changes)
     counts = {name: 0 for name in changes}
 
     parts = [doc.part] + [
@@ -65,3 +71,68 @@ def edit_docx(file_bytes, changes):
     out = io.BytesIO()
     doc.save(out)
     return out.getvalue(), counts
+
+
+def _pick_font(doc, fonts, span, text):
+    """Use the PDF's own font if it has every letter, else the closest standard one."""
+    for xref, *info in fonts:
+        if info[2].split("+")[-1] == span["font"]:
+            buffer = doc.extract_font(xref)[3]
+            if buffer:
+                font = pymupdf.Font(fontbuffer=buffer)
+                if all(font.has_glyph(ord(c)) for c in text if c != " "):
+                    return font, True
+    flags = span["flags"]
+    family = 2 if flags & 8 else 1 if flags & 4 else 0  # mono, serif, sans
+    style = (1 if flags & 16 else 0) + (2 if flags & 2 else 0)  # bold, italic
+    codes = [["helv", "hebo", "heit", "hebi"],
+             ["tiro", "tibo", "tiit", "tibi"],
+             ["cour", "cobo", "coit", "cobi"]]
+    return pymupdf.Font(codes[family][style]), False
+
+
+def edit_pdf(file_bytes, changes):
+    doc = pymupdf.open(stream=file_bytes, filetype="pdf")
+    pattern = make_pattern(changes)
+    counts = {name: 0 for name in changes}
+    notes = []
+
+    for number, page in enumerate(doc, 1):
+        fonts = page.get_fonts()
+        jobs = []
+        for block in page.get_text("rawdict")["blocks"]:
+            for line in block.get("lines", []):
+                chars = [(c, span) for span in line["spans"] for c in span["chars"]]
+                full = "".join(c["c"] for c, _ in chars)
+                for m in pattern.finditer(full):
+                    old, new = m.group(), changes[m.group()]
+                    found = chars[m.start():m.end()]
+                    span = found[0][1]
+                    rect = pymupdf.Rect(found[0][0]["bbox"])
+                    for c, _ in found:
+                        rect |= pymupdf.Rect(c["bbox"])
+                    font, original = _pick_font(doc, fonts, span, new)
+                    size = span["size"]
+                    width = font.text_length(new, size)
+                    # Text follows on this line, so the new name must fit the old space
+                    if full[m.end():].strip() and width > rect.width * 1.03:
+                        size *= rect.width / width
+                        notes.append(f"Page {number}: '{new}' was made smaller to fit")
+                    if not original:
+                        notes.append(f"Page {number}: a similar font was used for '{new}'")
+                    jobs.append((rect, found[0][0]["origin"], new, font, size, span["color"]))
+                    counts[old] += 1
+
+        if not jobs:
+            continue
+        for rect, *_ in jobs:
+            thin = rect + (0.2, rect.height * 0.2, -0.2, -rect.height * 0.2)
+            page.add_redact_annot(thin, fill=False)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                              graphics=pymupdf.PDF_REDACT_LINE_ART_NONE)
+        for _, origin, new, font, size, color in jobs:
+            writer = pymupdf.TextWriter(page.rect)
+            writer.append(origin, new, font=font, fontsize=size)
+            writer.write_text(page, color=pymupdf.sRGB_to_pdf(color))
+
+    return doc.tobytes(garbage=3, deflate=True), counts, sorted(set(notes))
