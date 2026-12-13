@@ -13,7 +13,7 @@ RULE = "Use only what is in the source. Do not add your own facts. Write in simp
 
 
 def ask_gemini(source):
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
     content = types.Content(parts=[source, types.Part(text="Summarize this. " + RULE)])
     fast = types.GenerateContentConfig(
         media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
@@ -39,11 +39,6 @@ def summarize(source):
 
 st.title("My Notebook")
 
-try:
-    api_key = st.secrets["GEMINI_API_KEY"]
-except Exception:
-    api_key = st.sidebar.text_input("Gemini API key", type="password").strip()
-    st.sidebar.caption("Paste your key here, then press Enter.")
 video_tab, edit_tab, audio_tab = st.tabs(["YouTube summary", "Name editor", "Audio overview"])
 
 with video_tab:
