@@ -1,18 +1,71 @@
+import io
+
 import streamlit as st
-from editor import parse_changes, edit_docx
+from google import genai
+from google.genai import types
+from gtts import gTTS
 
-st.title("Exact Name Editor")
-st.write("Only the names you list are changed. Nothing else.")
+from editor import parse_changes, edit_docx, edit_pdf
 
-file = st.file_uploader("Upload a Word file", type=["docx"])
-text = st.text_area("Changes (one per line)", placeholder="Ali = Ahmed\nSara = Hina")
+MODEL = "gemini-3.8-flash"
+RULE = "Use only what is in the source. Do not add your own facts. Write in simple English."
 
-if st.button("Apply changes"):
-    changes = parse_changes(text)
-    if not file or not changes:
-        st.warning("Upload a file and write at least one change like: Ali = Ahmed")
-    else:
-        result, counts = edit_docx(file.getvalue(), changes)
-        for old, n in counts.items():
-            st.write(f"**{old}** → **{changes[old]}**: {n} place(s)")
-        st.download_button("Download edited file", result, "edited_" + file.name)
+
+def ask_gemini(source):
+    client = genai.Client(api_key=st.secrets["GEMINI_API_KEY"])
+    reply = client.models.generate_content(
+        model=MODEL,
+        contents=types.Content(parts=[source, types.Part(text="Summarize this. " + RULE)]),
+    )
+    return reply.text
+
+
+def summarize(source):
+    try:
+        with st.spinner("Summarizing... long videos take a while"):
+            st.session_state.summary = ask_gemini(source)
+    except Exception as error:
+        st.error(f"Could not summarize: {error}")
+
+
+st.title("My Notebook")
+video_tab, edit_tab, audio_tab = st.tabs(["YouTube summary", "Name editor", "Audio overview"])
+
+with video_tab:
+    url = st.text_input("Paste a public YouTube link")
+    if st.button("Summarize video") and url:
+        summarize(types.Part(file_data=types.FileData(file_uri=url.strip())))
+
+with edit_tab:
+    st.write("Only the names you list are changed. Nothing else.")
+    file = st.file_uploader("Upload a Word or PDF file", type=["docx", "pdf"])
+    text = st.text_area("Changes (one per line)", placeholder="Ali = Ahmed\nSara = Hina")
+    if st.button("Apply changes"):
+        changes = parse_changes(text)
+        if not file or not changes:
+            st.warning("Upload a file and write at least one change like: Ali = Ahmed")
+        else:
+            notes = []
+            if file.name.lower().endswith(".pdf"):
+                result, counts, notes = edit_pdf(file.getvalue(), changes)
+            else:
+                result, counts = edit_docx(file.getvalue(), changes)
+            for note in notes:
+                st.info(note)
+            for old, n in counts.items():
+                st.write(f"**{old}** → **{changes[old]}**: {n} place(s)")
+            st.download_button("Download edited file", result, "edited_" + file.name)
+
+with audio_tab:
+    st.write("Listen to your video summary, or summarize a PDF first.")
+    pdf = st.file_uploader("Upload a PDF (optional)", type=["pdf"])
+    if st.button("Summarize PDF") and pdf:
+        summarize(types.Part.from_bytes(data=pdf.getvalue(), mime_type="application/pdf"))
+    if st.button("Create audio") and "summary" in st.session_state:
+        audio = io.BytesIO()
+        gTTS(st.session_state.summary.replace("*", "").replace("#", "")).write_to_fp(audio)
+        st.audio(audio.getvalue(), format="audio/mp3")
+
+if "summary" in st.session_state:
+    st.subheader("Summary")
+    st.markdown(st.session_state.summary)
