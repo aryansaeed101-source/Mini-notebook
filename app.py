@@ -15,10 +15,14 @@ RULE = "Use only what is in the source. Do not add your own facts. Write in simp
 def ask_gemini(source):
     client = genai.Client(api_key=api_key)
     content = types.Content(parts=[source, types.Part(text="Summarize this. " + RULE)])
+    fast = types.GenerateContentConfig(
+        media_resolution=types.MediaResolution.MEDIA_RESOLUTION_LOW,
+        thinking_config=types.ThinkingConfig(thinking_level="low"),
+    )
     tries = [(model, wait) for model in MODELS for wait in (5, 10)]
     for number, (model, wait) in enumerate(tries, 1):
         try:
-            return client.models.generate_content(model=model, contents=content).text
+            return client.models.generate_content(model=model, contents=content, config=fast).text
         except Exception as error:
             if "503" not in str(error) or number == len(tries):
                 raise
