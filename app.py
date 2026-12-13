@@ -1,4 +1,5 @@
 import io
+import time
 
 import streamlit as st
 from google import genai
@@ -7,17 +8,21 @@ from gtts import gTTS
 
 from editor import parse_changes, edit_docx, edit_pdf
 
-MODEL = "gemini-3.8-flash"
+MODELS = ["gemini-3.8-flash", "gemini-3.5-flash"]  # second is the backup
 RULE = "Use only what is in the source. Do not add your own facts. Write in simple English."
 
 
 def ask_gemini(source):
     client = genai.Client(api_key=api_key)
-    reply = client.models.generate_content(
-        model=MODEL,
-        contents=types.Content(parts=[source, types.Part(text="Summarize this. " + RULE)]),
-    )
-    return reply.text
+    content = types.Content(parts=[source, types.Part(text="Summarize this. " + RULE)])
+    tries = [(model, wait) for model in MODELS for wait in (5, 10)]
+    for number, (model, wait) in enumerate(tries, 1):
+        try:
+            return client.models.generate_content(model=model, contents=content).text
+        except Exception as error:
+            if "503" not in str(error) or number == len(tries):
+                raise
+            time.sleep(wait)
 
 
 def summarize(source):
