@@ -1,5 +1,2 @@
 streamlit
 python-docx
-google-genai
-gTTS
-pymupdf
